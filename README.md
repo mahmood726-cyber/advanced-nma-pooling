@@ -122,11 +122,36 @@ configuration.
 
 `configs/example-benchmark.json` includes optional external adapters for:
 
-- `Rscript external/r/netmeta_runner.R`
-- `Rscript external/r/multinma_runner.R`
+- `Rscript --vanilla external/r/netmeta_runner.R`
+- `Rscript --vanilla external/r/multinma_runner.R`
 
-If `Rscript` or the required R packages are unavailable, those adapters are
-reported as `unavailable` without breaking the internal benchmark suite.
+The `--vanilla` flag is recommended so `.Rprofile` / `Renviron` / `renv::activate` noise does not pollute stdout that the adapter parses as JSON. If `Rscript` or the required R packages are unavailable, those adapters are reported as `unavailable` without breaking the internal benchmark suite.
+
+## Methods
+
+`nma-pool` implements four pooling families behind a common `inference` interface:
+
+1. **Aggregate-data NMA (`nma_pool.models.ad`).** Frequentist arm-based and contrast-based parameterisations with random treatment effects on the log-odds-ratio / log-rate-ratio scale. The Hartung–Knapp–Sidik–Jonkman variance correction is applied with the `max(1, Q/(k-1))` floor so the interval cannot narrow below the underlying DerSimonian–Laird interval when Q < k−1.
+2. **ML-NMR (`nma_pool.models.mlnmr`).** Multi-Level Network Meta-Regression integrating individual-patient and aggregate trial arms. The Bayesian variant runs the bundled Stan model and the analytic variant uses the Phillippo / Dias integration step over the per-trial covariate distribution.
+3. **Design-stratified bias adjustment (`nma_pool.models.bias_adjusted`).** Bias parameters stratified by trial-design class with a shared shrinkage hyperprior; the analytic backend produces a Wald-tested adjustment, the Stan backend produces a full posterior on the bias term.
+4. **Survival non-proportional-hazards modeling (`nma_pool.models.survival`).** Flexible parametric and Royston–Parmar spline baselines with optional time-varying treatment effects; RMST contrasts are integrated to a user-specified τ.
+
+Diagnostics in `nma_pool.validation` cover (a) Cochran Q with the Q-profile CI for τ², (b) prediction intervals on the `t_{k-1}` × √(τ² + SE²) scale per Cochrane Handbook v6.5 §10.10.4.3, (c) Egger / radial / Peters small-study tests with the conditional PET → PEESE selector, (d) ROB-ME-style reporting-bias screening at the meta-analysis level, and (e) simulation-based publication gates (`publication-suite.json`).
+
+R cross-validation: the optional `external/r/` adapters re-run the same inputs through `netmeta` and `multinma` and emit metrics in a normalised JSON for the benchmark scorer.
+
+## Limitations
+
+- **Alpha, research-oriented.** Public API and config schema may change between minor releases. Pin a version when wiring this into a downstream pipeline.
+- **Stan backend is optional and adds substantial install cost.** Pure-Python users get the analytic backends; the Stan path is gated behind `[stan]` extras and requires a working compiler toolchain. Bayesian results in the analytic backends are derived approximations, not full posteriors.
+- **HKSJ floor and PI scale follow Cochrane Handbook v6.5.** A reviewer expecting the older IntHout / Higgins / Tudur Smith 2016 `t_{k-2}` PI scale will see a different (slightly wider) interval; the v6.5 `t_{k-1}` convention is chosen so RevMan-2025 bit-reproducibility is preserved.
+- **DL is not auto-used at low k.** With k < 10, DL underestimates τ²; the analytic AD pipeline exposes REML and Paule–Mandel but does not auto-switch. Users running low-k networks should pick REML or PM explicitly.
+- **ML-NMR identifiability requires non-empty IPD coverage.** The analytic and Bayesian ML-NMR backends both assume at least one trial contributes IPD; an all-aggregate network falls back to AD NMA with a warning rather than producing a misleading "ML-NMR" output.
+- **R-side benchmarks need a real R installation.** Adapter unavailability is reported but the comparative scoring obviously drops out for any backend not installed locally.
+
+## Conclusions
+
+Use `nma-pool` when (a) the analysis is a research-grade NMA that benefits from explicit bias adjustment, ML-NMR, or NPH survival modelling, (b) reproducible model-card outputs and publication gates are part of the deliverable, and (c) either the analytic backend is acceptable or Stan can be installed in the target environment. For routine pairwise meta-analysis with classic 2×2 outcomes, lighter-weight tools in the rest of this portfolio are simpler. For full posterior inference on hierarchical NMA priors, drive the Bayesian backend with the Stan extras installed.
 
 ## Project Layout
 
