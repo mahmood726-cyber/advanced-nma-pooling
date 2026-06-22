@@ -19,6 +19,9 @@ class ModelSpec:
     measure_type: MeasureType
     reference_treatment: str
     random_effects: bool = True
+    # "model": inverse-information (X'M^-1 X)^-1; "sandwich": heteroskedasticity-
+    # robust composite-likelihood variance (Lu/Ades-style; under-covers at small k).
+    variance: Literal["model", "sandwich"] = "model"
 
 
 @dataclass(frozen=True)

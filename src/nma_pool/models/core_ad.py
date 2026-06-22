@@ -139,6 +139,12 @@ class ADNMAPooler:
             tau = self._optimize_tau_reml(y=y, x=x, v=v)
 
         beta, cov = self._estimate_beta_cov(y=y, x=x, v=v, tau=tau)
+        if getattr(spec, "variance", "model") == "sandwich":
+            # robust composite-likelihood covariance; beta (point estimate) is
+            # unchanged -- only the uncertainty changes (under-covers at small k).
+            block_sizes = [int(block.y.shape[0]) for block in blocks]
+            cov = self._sandwich_cov(y=y, x=x, v=v, tau=tau, beta=beta, cov=cov,
+                                     block_sizes=block_sizes)
         treatment_effects = {spec.reference_treatment: 0.0}
         treatment_ses = {spec.reference_treatment: 0.0}
         for idx, treatment in enumerate(parameter_treatments):
@@ -392,6 +398,41 @@ class ADNMAPooler:
         cov = _inverse_or_pinv(info)
         beta = cov @ xt_m_inv @ y
         return beta, cov
+
+    @staticmethod
+    def _sandwich_cov(
+        y: np.ndarray,
+        x: np.ndarray,
+        v: np.ndarray,
+        tau: float,
+        beta: np.ndarray,
+        cov: np.ndarray,
+        block_sizes: list[int],
+    ) -> np.ndarray:
+        """Cluster-robust (by study) composite-likelihood covariance:
+
+            cov_sand = A^-1 ( sum_s g_s g_s' ) A^-1 ,
+            A = X'M^-1 X = cov^-1 ,  g_s = X_s' M_s^-1 r_s ,  r = y - X beta .
+
+        The meat sums per-STUDY score outer products. (Using the stacked residual
+        outer product r r' instead collapses to zero, because the total score
+        sum_s g_s = X'M^-1 r is exactly zero at the WLS solution.) This is the
+        Lu/Ades composite-likelihood sandwich; it equals the model covariance in
+        expectation under correct specification but is robust to mis-specified
+        within-study variance, and under-covers when the study count is small.
+        """
+        m = v + np.eye(v.shape[0], dtype=float) * (tau * tau)
+        m_inv = np.linalg.inv(m)
+        resid = y - (x @ beta)
+        p = x.shape[1]
+        meat = np.zeros((p, p), dtype=float)
+        cursor = 0
+        for size in block_sizes:
+            sl = slice(cursor, cursor + size)
+            g_s = x[sl].T @ m_inv[sl, sl] @ resid[sl]   # per-study score (p-vector)
+            meat += np.outer(g_s, g_s)
+            cursor += size
+        return cov @ meat @ cov
 
 
 def _block_diag(blocks: list[np.ndarray]) -> np.ndarray:
