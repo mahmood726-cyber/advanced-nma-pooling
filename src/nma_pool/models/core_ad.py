@@ -186,6 +186,7 @@ class ADNMAPooler:
             if len(outcomes) < 2:
                 continue
 
+            cc = self._study_continuity_correction(outcomes, arm_lookup, measure_type)
             arm_effects: list[_ArmEffect] = []
             for outcome in outcomes:
                 if outcome.measure_type != measure_type:
@@ -196,6 +197,7 @@ class ADNMAPooler:
                     value=outcome.value,
                     se=outcome.se,
                     measure_type=measure_type,
+                    cc=cc,
                 )
                 arm_effects.append(
                     _ArmEffect(
@@ -232,11 +234,38 @@ class ADNMAPooler:
         return blocks
 
     @staticmethod
+    def _study_continuity_correction(
+        outcomes: Iterable,
+        arm_lookup: dict,
+        measure_type: str,
+    ) -> float:
+        """Return the log-odds continuity correction for a study.
+
+        Following netmeta/meta (and this portfolio's zero-cell standard), a 0.5
+        correction is applied only when at least one arm in the study has a zero
+        cell (events == 0 or non-events == 0); otherwise no correction is
+        applied, which avoids systematically attenuating every binary contrast
+        toward the null.
+        """
+        if measure_type != "binary":
+            return 0.0
+        for outcome in outcomes:
+            if outcome.measure_type != measure_type:
+                continue
+            arm = arm_lookup[(outcome.study_id, outcome.arm_id)]
+            events = outcome.value
+            non_events = float(arm.n) - outcome.value
+            if events <= 0.0 or non_events <= 0.0:
+                return 0.5
+        return 0.0
+
+    @staticmethod
     def _arm_measure_and_variance(
         n: int,
         value: float,
         se: float | None,
         measure_type: str,
+        cc: float = 0.0,
     ) -> tuple[float, float]:
         if measure_type == "continuous":
             if se is None or se <= 0:
@@ -251,7 +280,6 @@ class ADNMAPooler:
         if events < 0 or non_events < 0:
             raise ValidationError("Binary outcome value must be within [0, n].")
 
-        cc = 0.5
         odds = (events + cc) / (non_events + cc)
         mean = math.log(odds)
         variance = (1.0 / (events + cc)) + (1.0 / (non_events + cc))

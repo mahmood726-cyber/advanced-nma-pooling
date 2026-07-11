@@ -67,6 +67,7 @@ def extract_study_contrasts(
     results: list[StudyContrast] = []
     for study_id in study_ids:
         rows = dataset.outcomes_by_study_outcome(study_id, outcome_id)
+        cc = _study_continuity_correction(rows, arm_lookup, measure_type)
         effects: list[ArmEffect] = []
         for row in rows:
             if row.measure_type != measure_type:
@@ -77,6 +78,7 @@ def extract_study_contrasts(
                 value=row.value,
                 se=row.se,
                 measure_type=measure_type,
+                cc=cc,
             )
             effects.append(
                 ArmEffect(
@@ -106,6 +108,7 @@ def extract_study_contrast_blocks(
     blocks: list[StudyContrastBlock] = []
     for study_id in study_ids:
         rows = dataset.outcomes_by_study_outcome(study_id, outcome_id)
+        cc = _study_continuity_correction(rows, arm_lookup, measure_type)
         effects: list[ArmEffect] = []
         arms_order: list[str] = []
         for row in rows:
@@ -117,6 +120,7 @@ def extract_study_contrast_blocks(
                 value=row.value,
                 se=row.se,
                 measure_type=measure_type,
+                cc=cc,
             )
             effects.append(
                 ArmEffect(
@@ -198,11 +202,38 @@ def _all_pairwise_contrasts(
     return out
 
 
+def _study_continuity_correction(
+    rows: Iterable,
+    arm_lookup: dict,
+    measure_type: str,
+) -> float:
+    """Return the log-odds continuity correction for a study.
+
+    Following netmeta/meta (and this portfolio's zero-cell standard), a 0.5
+    correction is applied only when at least one arm in the study has a zero
+    cell (events == 0 or non-events == 0); otherwise no correction is applied,
+    which avoids the systematic attenuation of every binary contrast toward
+    the null.
+    """
+    if measure_type != "binary":
+        return 0.0
+    for row in rows:
+        if row.measure_type != measure_type:
+            continue
+        arm = arm_lookup[(row.study_id, row.arm_id)]
+        events = row.value
+        non_events = float(arm.n) - row.value
+        if events <= 0.0 or non_events <= 0.0:
+            return 0.5
+    return 0.0
+
+
 def _arm_measure_and_variance(
     n: int,
     value: float,
     se: float | None,
     measure_type: str,
+    cc: float = 0.0,
 ) -> tuple[float, float]:
     if measure_type == "continuous":
         if se is None or se <= 0:
@@ -214,7 +245,6 @@ def _arm_measure_and_variance(
         non_events = float(n) - value
         if events < 0 or non_events < 0:
             raise ValidationError("Binary outcome value must be within [0, n].")
-        cc = 0.5
         odds = (events + cc) / (non_events + cc)
         mean = math.log(odds)
         variance = (1.0 / (events + cc)) + (1.0 / (non_events + cc))
