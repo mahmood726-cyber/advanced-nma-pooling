@@ -8,6 +8,8 @@ import math
 
 import numpy as np
 
+from nma_pool.models.core_ad import _random_effects_cov
+
 from nma_pool.data.builder import EvidenceDataset
 from nma_pool.data.schemas import ValidationError
 from nma_pool.models.spec import SurvivalNPHSpec
@@ -170,16 +172,17 @@ class SurvivalNPHPooler:
             warnings.append(
                 "Survival non-PH design matrix is rank-deficient; estimates use pseudo-inverse."
             )
+        block_sizes = [int(block.n_rows) for block in blocks]
         tau = 0.0
         if spec.random_effects and y.shape[0] > x.shape[1]:
-            tau = self._optimize_tau_reml(y=y, x=x, v=v)
+            tau = self._optimize_tau_reml(y=y, x=x, v=v, block_sizes=block_sizes)
         elif spec.random_effects:
             warnings.append(
                 "random_effects=True requested but insufficient degrees of freedom; tau fixed at 0."
             )
 
-        beta, cov = self._estimate_gls(y=y, x=x, v=v, tau=tau)
-        estimable_flags = self._estimable_parameter_flags(x=x, v=v, tau=tau)
+        beta, cov = self._estimate_gls(y=y, x=x, v=v, tau=tau, block_sizes=block_sizes)
+        estimable_flags = self._estimable_parameter_flags(x=x, v=v, tau=tau, block_sizes=block_sizes)
         effect_table, se_table, estimable_by_interval = self._effects_by_interval(
             beta=beta,
             cov=cov,
@@ -347,8 +350,9 @@ class SurvivalNPHPooler:
         x: np.ndarray,
         v: np.ndarray,
         tau: float,
+        block_sizes: "list[int] | None" = None,
     ) -> tuple[np.ndarray, np.ndarray]:
-        m = v + (np.eye(v.shape[0], dtype=float) * (tau * tau))
+        m = v + _random_effects_cov(v.shape[0], tau, block_sizes)
         v_inv = _inverse_or_pinv(m)
         xt_v_inv = x.T @ v_inv
         info = xt_v_inv @ x
@@ -440,9 +444,10 @@ class SurvivalNPHPooler:
         x: np.ndarray,
         v: np.ndarray,
         tau: float,
+        block_sizes: "list[int] | None" = None,
         tol: float = 1e-8,
     ) -> np.ndarray:
-        m = v + (np.eye(v.shape[0], dtype=float) * (tau * tau))
+        m = v + _random_effects_cov(v.shape[0], tau, block_sizes)
         m_inv = _inverse_or_pinv(m)
         info = x.T @ m_inv @ x
         info_pinv = np.linalg.pinv(info)
@@ -456,24 +461,30 @@ class SurvivalNPHPooler:
             flags[idx] = bool(np.linalg.norm(resid) <= tol)
         return flags
 
-    def _optimize_tau_reml(self, y: np.ndarray, x: np.ndarray, v: np.ndarray) -> float:
+    def _optimize_tau_reml(
+        self,
+        y: np.ndarray,
+        x: np.ndarray,
+        v: np.ndarray,
+        block_sizes: "list[int] | None" = None,
+    ) -> float:
         lo = 0.0
         hi = 1.0
-        nll_lo = self._reml_nll(lo, y, x, v)
-        nll_hi = self._reml_nll(hi, y, x, v)
+        nll_lo = self._reml_nll(lo, y, x, v, block_sizes)
+        nll_hi = self._reml_nll(hi, y, x, v, block_sizes)
         while nll_hi < nll_lo and hi < 16.0:
             lo = hi
             nll_lo = nll_hi
             hi *= 2.0
-            nll_hi = self._reml_nll(hi, y, x, v)
+            nll_hi = self._reml_nll(hi, y, x, v, block_sizes)
 
         best_tau = 0.0
-        best_nll = self._reml_nll(best_tau, y, x, v)
+        best_nll = self._reml_nll(best_tau, y, x, v, block_sizes)
         left = 0.0
         right = hi
         for _ in range(6):
             grid = np.linspace(left, right, 81)
-            nll_values = [self._reml_nll(float(tau), y, x, v) for tau in grid]
+            nll_values = [self._reml_nll(float(tau), y, x, v, block_sizes) for tau in grid]
             idx = int(np.argmin(nll_values))
             if nll_values[idx] < best_nll:
                 best_nll = nll_values[idx]
@@ -486,8 +497,15 @@ class SurvivalNPHPooler:
                 break
         return max(best_tau, 0.0)
 
-    def _reml_nll(self, tau: float, y: np.ndarray, x: np.ndarray, v: np.ndarray) -> float:
-        m = v + np.eye(v.shape[0], dtype=float) * (tau * tau)
+    def _reml_nll(
+        self,
+        tau: float,
+        y: np.ndarray,
+        x: np.ndarray,
+        v: np.ndarray,
+        block_sizes: "list[int] | None" = None,
+    ) -> float:
+        m = v + _random_effects_cov(v.shape[0], tau, block_sizes)
         try:
             m_inv = np.linalg.inv(m)
         except np.linalg.LinAlgError:

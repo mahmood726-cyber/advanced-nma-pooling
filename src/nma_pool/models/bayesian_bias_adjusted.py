@@ -9,8 +9,12 @@ import numpy as np
 
 from nma_pool.data.builder import EvidenceDataset
 from nma_pool.data.schemas import ValidationError
-from nma_pool.models.bias_adjusted import BiasAdjustedDesignData, BiasAdjustedNMAPooler
-from nma_pool.models.core_ad import ADNMAPooler
+from nma_pool.models.bias_adjusted import (
+    BiasAdjustedDesignData,
+    BiasAdjustedNMAPooler,
+    _shift_sign,
+)
+from nma_pool.models.core_ad import ADNMAPooler, _random_effects_cov
 from nma_pool.models.resources import stan_model_path
 from nma_pool.models.spec import BayesianBiasAdjustedSpec
 
@@ -52,14 +56,14 @@ class BayesianBiasAdjustedNMAFitResult:
 
         effect = self.treatment_effects[treatment_a] - self.treatment_effects[treatment_b]
         if design_name != self.reference_design:
-            effect += self.design_bias_effects[design_name]
+            effect += _shift_sign(treatment_a, treatment_b) * self.design_bias_effects[design_name]
 
         coeff = np.zeros((len(self.parameter_treatments) + len(self.parameter_designs),), dtype=float)
         self._fill_treatment_coeff(coeff, treatment=treatment_a, sign=+1.0)
         self._fill_treatment_coeff(coeff, treatment=treatment_b, sign=-1.0)
         if design_name != self.reference_design:
             d_idx = self.parameter_designs.index(design_name)
-            coeff[len(self.parameter_treatments) + d_idx] = 1.0
+            coeff[len(self.parameter_treatments) + d_idx] = _shift_sign(treatment_a, treatment_b)
 
         variance = float(coeff.T @ self.parameter_cov @ coeff)
         return effect, math.sqrt(max(variance, 0.0))
@@ -100,7 +104,12 @@ class BayesianBiasAdjustedNMAPooler:
 
         tau = 0.0
         if spec.random_effects and design.y.shape[0] > design.x.shape[1]:
-            tau = ADNMAPooler()._optimize_tau_reml(y=design.y, x=design.x, v=design.v)  # noqa: SLF001
+            tau = ADNMAPooler()._optimize_tau_reml(  # noqa: SLF001
+                y=design.y,
+                x=design.x,
+                v=design.v,
+                block_sizes=list(design.block_sizes or ()) or None,
+            )
         elif spec.random_effects:
             warnings.append(
                 "random_effects=True requested but insufficient degrees of freedom; tau fixed at 0."
@@ -141,7 +150,7 @@ class BayesianBiasAdjustedNMAPooler:
             treatment_prior_sd=spec.treatment_prior_sd,
             bias_prior_sd=spec.bias_prior_sd,
         )
-        m = design.v + (np.eye(design.v.shape[0], dtype=float) * (tau * tau))
+        m = design.v + _random_effects_cov(design.v.shape[0], tau, design.block_sizes)
         m_inv = _inverse_or_pinv(m)
         xt_m_inv = design.x.T @ m_inv
         post_precision = (xt_m_inv @ design.x) + np.diag(1.0 / np.square(prior_sd))
@@ -173,7 +182,7 @@ class BayesianBiasAdjustedNMAPooler:
 
         n = int(design.y.shape[0])
         p = int(design.x.shape[1])
-        m = design.v + (np.eye(n, dtype=float) * (tau * tau))
+        m = design.v + _random_effects_cov(n, tau, design.block_sizes)
         jitter = 1e-8
         m_pd = np.asarray(m, dtype=float)
         for _ in range(6):

@@ -9,7 +9,7 @@ import numpy as np
 
 from nma_pool.data.builder import EvidenceDataset
 from nma_pool.data.schemas import ValidationError
-from nma_pool.models.core_ad import ADNMAPooler
+from nma_pool.models.core_ad import ADNMAPooler, _random_effects_cov
 from nma_pool.models.spec import BiasAdjustedSpec
 
 
@@ -48,7 +48,7 @@ class BiasAdjustedNMAFitResult:
 
         effect = self.treatment_effects[treatment_a] - self.treatment_effects[treatment_b]
         if design_name != self.reference_design:
-            effect += self.design_bias_effects[design_name]
+            effect += _shift_sign(treatment_a, treatment_b) * self.design_bias_effects[design_name]
 
         coeff = self._contrast_coeff(
             treatment_a=treatment_a,
@@ -72,7 +72,7 @@ class BiasAdjustedNMAFitResult:
         self._fill_treatment_coeff(coeff, treatment=treatment_b, sign=-1.0)
         if design != self.reference_design:
             d_idx = self.parameter_designs.index(design)
-            coeff[k + d_idx] = 1.0
+            coeff[k + d_idx] = _shift_sign(treatment_a, treatment_b)
         return coeff
 
     def _fill_treatment_coeff(
@@ -98,6 +98,7 @@ class BiasAdjustedDesignData:
     n_studies: int
     n_contrasts: int
     warnings: tuple[str, ...]
+    block_sizes: tuple[int, ...] | None = None
 
 
 class BiasAdjustedNMAPooler:
@@ -135,7 +136,11 @@ class BiasAdjustedNMAPooler:
             for design in sorted(set(row_designs))
             if design != spec.reference_design
         )
-        z = self._build_design_matrix(row_designs=row_designs, parameter_designs=parameter_designs)
+        z = self._build_design_matrix(
+            row_designs=row_designs,
+            parameter_designs=parameter_designs,
+            row_signs=self._row_signs(blocks=blocks),
+        )
         x = np.hstack([x_trt, z]) if z.shape[1] > 0 else x_trt
 
         warnings: list[str] = []
@@ -161,6 +166,7 @@ class BiasAdjustedNMAPooler:
             n_studies=len(blocks),
             n_contrasts=int(y.shape[0]),
             warnings=tuple(warnings),
+            block_sizes=tuple(int(getattr(block, "y").shape[0]) for block in blocks),
         )
 
     def fit(self, dataset: EvidenceDataset, spec: BiasAdjustedSpec) -> BiasAdjustedNMAFitResult:
@@ -172,7 +178,12 @@ class BiasAdjustedNMAPooler:
 
         tau = 0.0
         if spec.random_effects and design.y.shape[0] > design.x.shape[1]:
-            tau = core._optimize_tau_reml(y=design.y, x=design.x, v=design.v)  # noqa: SLF001
+            tau = core._optimize_tau_reml(  # noqa: SLF001
+                y=design.y,
+                x=design.x,
+                v=design.v,
+                block_sizes=list(design.block_sizes or ()) or None,
+            )
         elif spec.random_effects:
             warnings.append(
                 "random_effects=True requested but insufficient degrees of freedom; tau fixed at 0."
@@ -187,6 +198,7 @@ class BiasAdjustedNMAPooler:
             treatment_param_count=k,
             design_param_count=len(design.parameter_designs),
             bias_prior_sd=spec.bias_prior_sd,
+            block_sizes=design.block_sizes,
         )
         treatment_effects = {spec.reference_treatment: 0.0}
         treatment_ses = {spec.reference_treatment: 0.0}
@@ -242,10 +254,28 @@ class BiasAdjustedNMAPooler:
         return tuple(out)
 
     @staticmethod
+    def _row_signs(*, blocks: list[object]) -> tuple[float, ...]:
+        """Orient each row's design shift by treatment, never by arm label.
+
+        Within a study the lowest-sorted treatment carries no shift and every other
+        arm carries it, so a row contributes s(plus) - s(minus). The fitted model is
+        then invariant to arm labels and to the choice of baseline arm.
+        """
+        out: list[float] = []
+        for block in blocks:
+            plus = tuple(getattr(block, "trt_plus"))
+            minus = tuple(getattr(block, "trt_minus"))
+            control = min(set(plus) | set(minus))
+            for trt_plus, trt_minus in zip(plus, minus):
+                out.append(float(trt_plus != control) - float(trt_minus != control))
+        return tuple(out)
+
+    @staticmethod
     def _build_design_matrix(
         *,
         row_designs: tuple[str, ...],
         parameter_designs: tuple[str, ...],
+        row_signs: tuple[float, ...] | None = None,
     ) -> np.ndarray:
         n = len(row_designs)
         q = len(parameter_designs)
@@ -256,7 +286,7 @@ class BiasAdjustedNMAPooler:
         for i, design in enumerate(row_designs):
             idx = design_to_ix.get(design)
             if idx is not None:
-                z[i, idx] = 1.0
+                z[i, idx] = 1.0 if row_signs is None else row_signs[i]
         return z
 
     @staticmethod
@@ -269,8 +299,9 @@ class BiasAdjustedNMAPooler:
         treatment_param_count: int,
         design_param_count: int,
         bias_prior_sd: float,
+        block_sizes: tuple[int, ...] | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
-        m = v + np.eye(v.shape[0], dtype=float) * (tau * tau)
+        m = v + _random_effects_cov(v.shape[0], tau, block_sizes)
         m_inv = _inverse_or_pinv(m)
         xt_m_inv = x.T @ m_inv
         info = xt_m_inv @ x
@@ -288,6 +319,20 @@ class BiasAdjustedNMAPooler:
         cov = _inverse_or_pinv(post_info)
         beta = cov @ xt_m_inv @ y
         return beta, cov
+
+
+def _shift_sign(treatment_a: str, treatment_b: str) -> float:
+    """Sign of the design shift in a design-specific contrast ``a - b``.
+
+    Matches the orientation of the fitted design matrix (``_row_signs``): in a
+    two-arm study of that design comparing a and b, the lowest-sorted treatment
+    carries no shift and the other carries it, so the shift enters with +1 when a
+    is the higher-sorted treatment and -1 when b is. ``contrast(a, b, design=d)``
+    is then exactly ``-contrast(b, a, design=d)``.
+    """
+    if treatment_a == treatment_b:
+        return 0.0
+    return 1.0 if treatment_a > treatment_b else -1.0
 
 
 def _inverse_or_pinv(matrix: np.ndarray) -> np.ndarray:
