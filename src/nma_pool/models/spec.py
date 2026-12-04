@@ -26,7 +26,7 @@ class ModelSpec:
 
 @dataclass(frozen=True)
 class MLNMRSpec:
-    """Specification for first-pass ML-NMR AD+IPD integration."""
+    """Specification for arm-level network meta-regression on AD+IPD (not multilevel NMR)."""
 
     outcome_id: str
     reference_treatment: str

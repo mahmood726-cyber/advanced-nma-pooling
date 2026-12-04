@@ -1,4 +1,13 @@
-"""Initial ML-NMR style AD+IPD integration for continuous outcomes."""
+"""Arm-level network meta-regression on AD and IPD for continuous outcomes.
+
+Despite the module and class names (kept for API compatibility), this is NOT
+multilevel network meta-regression (ML-NMR, Phillippo et al.). Individual patient
+data are reduced to arm means (outcome mean, its SE and the covariate mean), and
+the model is a fixed-effect contrast GLS regression on arm-level covariate means.
+There is no individual-level likelihood and no integration of the individual model
+over each aggregate study's covariate distribution, so it is subject to the
+ecological (aggregation) bias that ML-NMR is designed to remove.
+"""
 
 from __future__ import annotations
 
@@ -127,7 +136,11 @@ class _ContrastBlock:
 
 
 class MLNMRPooler:
-    """First-pass frequentist ML-NMR approximation using contrast GLS."""
+    """Fixed-effect arm-level network meta-regression (contrast GLS on arm means).
+
+    Named ``MLNMRPooler`` for API compatibility only; see the module docstring:
+    IPD are collapsed to arm means, so this is not multilevel NMR.
+    """
 
     def prepare_design(self, dataset: EvidenceDataset, spec: MLNMRSpec) -> MLNMRDesignData:
         measure = dataset.measure_type_for_outcome(spec.outcome_id)

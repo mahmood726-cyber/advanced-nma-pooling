@@ -134,15 +134,15 @@ class ADNMAPooler:
                 "treatment effects are not identifiable for the supplied network."
             )
 
+        block_sizes = [int(block.y.shape[0]) for block in blocks]
         tau = 0.0
         if spec.random_effects and y.shape[0] > x.shape[1]:
-            tau = self._optimize_tau_reml(y=y, x=x, v=v)
+            tau = self._optimize_tau_reml(y=y, x=x, v=v, block_sizes=block_sizes)
 
-        beta, cov = self._estimate_beta_cov(y=y, x=x, v=v, tau=tau)
+        beta, cov = self._estimate_beta_cov(y=y, x=x, v=v, tau=tau, block_sizes=block_sizes)
         if getattr(spec, "variance", "model") == "sandwich":
             # robust composite-likelihood covariance; beta (point estimate) is
             # unchanged -- only the uncertainty changes (under-covers at small k).
-            block_sizes = [int(block.y.shape[0]) for block in blocks]
             cov = self._sandwich_cov(y=y, x=x, v=v, tau=tau, beta=beta, cov=cov,
                                      block_sizes=block_sizes)
         treatment_effects = {spec.reference_treatment: 0.0}
@@ -362,24 +362,30 @@ class ADNMAPooler:
         v = _block_diag(v_blocks)
         return y, x, v
 
-    def _optimize_tau_reml(self, y: np.ndarray, x: np.ndarray, v: np.ndarray) -> float:
+    def _optimize_tau_reml(
+        self,
+        y: np.ndarray,
+        x: np.ndarray,
+        v: np.ndarray,
+        block_sizes: "list[int] | None" = None,
+    ) -> float:
         lo = 0.0
         hi = 1.0
-        nll_lo = self._reml_nll(lo, y, x, v)
-        nll_hi = self._reml_nll(hi, y, x, v)
+        nll_lo = self._reml_nll(lo, y, x, v, block_sizes)
+        nll_hi = self._reml_nll(hi, y, x, v, block_sizes)
         while nll_hi < nll_lo and hi < 16.0:
             lo = hi
             nll_lo = nll_hi
             hi *= 2.0
-            nll_hi = self._reml_nll(hi, y, x, v)
+            nll_hi = self._reml_nll(hi, y, x, v, block_sizes)
 
         best_tau = 0.0
-        best_nll = self._reml_nll(best_tau, y, x, v)
+        best_nll = self._reml_nll(best_tau, y, x, v, block_sizes)
         left = 0.0
         right = hi
         for _ in range(6):
             grid = np.linspace(left, right, 81)
-            nll_values = [self._reml_nll(float(tau), y, x, v) for tau in grid]
+            nll_values = [self._reml_nll(float(tau), y, x, v, block_sizes) for tau in grid]
             idx = int(np.argmin(nll_values))
             if nll_values[idx] < best_nll:
                 best_nll = nll_values[idx]
@@ -393,8 +399,15 @@ class ADNMAPooler:
                 break
         return max(best_tau, 0.0)
 
-    def _reml_nll(self, tau: float, y: np.ndarray, x: np.ndarray, v: np.ndarray) -> float:
-        m = v + np.eye(v.shape[0], dtype=float) * (tau * tau)
+    def _reml_nll(
+        self,
+        tau: float,
+        y: np.ndarray,
+        x: np.ndarray,
+        v: np.ndarray,
+        block_sizes: "list[int] | None" = None,
+    ) -> float:
+        m = v + _random_effects_cov(v.shape[0], tau, block_sizes)
         try:
             m_inv = np.linalg.inv(m)
         except np.linalg.LinAlgError:
@@ -418,8 +431,9 @@ class ADNMAPooler:
         x: np.ndarray,
         v: np.ndarray,
         tau: float,
+        block_sizes: "list[int] | None" = None,
     ) -> tuple[np.ndarray, np.ndarray]:
-        m = v + np.eye(v.shape[0], dtype=float) * (tau * tau)
+        m = v + _random_effects_cov(v.shape[0], tau, block_sizes)
         m_inv = np.linalg.inv(m)
         xt_m_inv = x.T @ m_inv
         info = xt_m_inv @ x
@@ -449,7 +463,7 @@ class ADNMAPooler:
         expectation under correct specification but is robust to mis-specified
         within-study variance, and under-covers when the study count is small.
         """
-        m = v + np.eye(v.shape[0], dtype=float) * (tau * tau)
+        m = v + _random_effects_cov(v.shape[0], tau, block_sizes)
         m_inv = np.linalg.inv(m)
         resid = y - (x @ beta)
         p = x.shape[1]
@@ -461,6 +475,30 @@ class ADNMAPooler:
             meat += np.outer(g_s, g_s)
             cursor += size
         return cov @ meat @ cov
+
+
+def _random_effects_cov(
+    n: int,
+    tau: float,
+    block_sizes: "tuple[int, ...] | list[int] | None" = None,
+) -> np.ndarray:
+    """Random-effects covariance for study-blocked contrasts sharing a baseline arm.
+
+    Var(d_ik) = tau2 and Cov(d_ik, d_il) = tau2 / 2 within a multi-arm study, which
+    is invariant to the choice of baseline arm. With block_sizes=None the historical
+    diagonal form is returned for callers that hold no block information.
+    """
+    tau2 = tau * tau
+    if block_sizes is None:
+        return np.eye(n, dtype=float) * tau2
+    out = np.zeros((n, n), dtype=float)
+    cursor = 0
+    for size in block_sizes:
+        out[cursor : cursor + size, cursor : cursor + size] = (tau2 / 2.0) * (
+            np.eye(size, dtype=float) + np.ones((size, size), dtype=float)
+        )
+        cursor += size
+    return out
 
 
 def _block_diag(blocks: list[np.ndarray]) -> np.ndarray:

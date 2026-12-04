@@ -1,4 +1,9 @@
-"""Bayesian ML-NMR for continuous outcomes with analytic and Stan backends."""
+"""Bayesian arm-level network meta-regression for continuous outcomes.
+
+Analytic and Stan backends over the design built by ``MLNMRPooler``: IPD are
+reduced to arm means, so this is arm-level meta-regression, not multilevel NMR
+(ML-NMR) despite the names, which are kept for API compatibility.
+"""
 
 from __future__ import annotations
 
@@ -91,7 +96,7 @@ class BayesianMLNMRFitResult:
 
 
 class BayesianMLNMRPooler:
-    """Bayesian ML-NMR with backend selection and automatic fallback."""
+    """Bayesian arm-level network meta-regression (named ML-NMR for API compatibility)."""
 
     def __init__(self, design_builder: MLNMRPooler | None = None) -> None:
         self._design_builder = design_builder or MLNMRPooler()
