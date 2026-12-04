@@ -172,6 +172,36 @@ def test_bayesian_bias_posterior_does_not_depend_on_baseline_arm() -> None:
         assert b.treatment_effects[t] == pytest.approx(a.treatment_effects[t], abs=1e-6)
 
 
+# ------------------- D2, design-specific contrasts use the same orientation as the fit
+@pytest.mark.parametrize("pooler", ["frequentist", "bayesian"])
+def test_design_specific_contrast_is_antisymmetric(pooler: str) -> None:
+    """contrast(a, b, design=d) must equal -contrast(b, a, design=d).
+
+    The fitted shift is carried by the higher-sorted treatment of a study, so in a
+    two-arm study of design d the shift enters B - A with +1 and A - B with -1.
+    """
+    if pooler == "frequentist":
+        fit = BiasAdjustedNMAPooler().fit(
+            ds(False),
+            BiasAdjustedSpec("o", "continuous", "A", random_effects=False,
+                             reference_design="rct", bias_prior_sd=FLAT),
+        )
+        ref = REF["bias_fe_flat_metafor"]
+        ba, _ = fit.contrast("B", "A", design="nrs")
+        assert ba == pytest.approx(ref["effects"]["B"] + ref["shift_nrs"], abs=1e-6)
+    else:
+        fit = BayesianBiasAdjustedNMAPooler().fit(
+            ds(False),
+            BayesianBiasAdjustedSpec("o", "continuous", "A", random_effects=False,
+                                     reference_design="rct", n_draws=2000, seed=7),
+        )
+    for a, b in (("B", "A"), ("C", "A"), ("C", "B")):
+        ab, se_ab = fit.contrast(a, b, design="nrs")
+        ba, se_ba = fit.contrast(b, a, design="nrs")
+        assert ba == pytest.approx(-ab, abs=1e-9), (a, b)
+        assert se_ba == pytest.approx(se_ab, abs=1e-9), (a, b)
+
+
 # ------------------------------------------------------ D1, survival (non-PH) model
 @pytest.mark.parametrize("reverse", [False, True], ids=LABELS)
 def test_survival_random_effects_match_r_reml(reverse: bool) -> None:
