@@ -1,8 +1,8 @@
 # Advanced NMA Pooling
 
 `nma-pool` is a Python toolkit for advanced evidence-synthesis workflows in
-network meta-analysis. The package includes aggregate-data NMA, ML-NMR-style
-AD+IPD integration, design-stratified bias adjustment, Bayesian analytic and
+network meta-analysis. The package includes aggregate-data NMA, arm-level
+network meta-regression on AD+IPD (exposed as `MLNMRPooler`; not multilevel NMR), design-stratified bias adjustment, Bayesian analytic and
 Stan backends, survival non-proportional-hazards modeling, and
 publication-grade validation pipelines.
 
@@ -132,7 +132,7 @@ The `--vanilla` flag is recommended so `.Rprofile` / `Renviron` / `renv::activat
 `nma-pool` implements four pooling families behind a common `inference` interface:
 
 1. **Aggregate-data NMA (`nma_pool.models.ad`).** Frequentist arm-based and contrast-based parameterisations with random treatment effects on the log-odds-ratio / log-rate-ratio scale. The Hartung–Knapp–Sidik–Jonkman variance correction is applied with the `max(1, Q/(k-1))` floor so the interval cannot narrow below the underlying DerSimonian–Laird interval when Q < k−1.
-2. **ML-NMR (`nma_pool.models.mlnmr`).** Multi-Level Network Meta-Regression integrating individual-patient and aggregate trial arms. The Bayesian variant runs the bundled Stan model and the analytic variant uses the Phillippo / Dias integration step over the per-trial covariate distribution.
+2. **Arm-level network meta-regression (`nma_pool.models.ml_nmr`, class `MLNMRPooler`).** Despite the name, this is not multilevel network meta-regression (ML-NMR): individual-patient data are reduced to arm means and the model is a fixed-effect contrast GLS regression on arm-level covariate means, with no individual-level likelihood and no integration over each study's covariate distribution. It is therefore exposed to aggregation (ecological) bias. The Bayesian variant (`bayesian_ml_nmr`) fits the same arm-level design with an analytic or Stan backend.
 3. **Design-stratified bias adjustment (`nma_pool.models.bias_adjusted`).** Bias parameters stratified by trial-design class with a shared shrinkage hyperprior; the analytic backend produces a Wald-tested adjustment, the Stan backend produces a full posterior on the bias term.
 4. **Survival non-proportional-hazards modeling (`nma_pool.models.survival`).** Flexible parametric and Royston–Parmar spline baselines with optional time-varying treatment effects; RMST contrasts are integrated to a user-specified τ.
 
